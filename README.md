@@ -54,3 +54,19 @@ Deux zones allumées au plus par ambiance ; la lampe du bas n'accepte que `kelvi
 ## Limite
 
 La lampe ne renvoie pas l'état de ses zones : la carte affiche le dernier réglage envoyé depuis Home Assistant. Après un réglage fait dans l'app Govee ou une scène, refaire le réglage voulu depuis la carte pour la recaler.
+
+## Lampe colonne H6076 (Floor Lamp Basic)
+
+Carte `custom:govee-column-card`, calquée sur l'app Govee : **Pleine** (couleur ou blanc 2200–6500 K pour toute la lampe), **Sous-section** (les 7 segments, 1 en bas : sélection, couleur, luminosité, dégradé), **Vibrant** (jusqu'à 7 couleurs étalées en dégradé du bas vers le haut), **Scènes** et **Musique** (cloud, facultatif), et des ambiances (Blanc chaud, Lecture, Coucher de soleil, Océan, Aurore, Noël, Cinéma).
+
+```yaml
+type: custom:govee-column-card
+local: light.lampe_colonne        # entrée Govee Uplighter (local) de modèle H6076
+entity: light.floor_lamp_basic    # facultatif : intégration Govee cloud (scènes, musique)
+presets:                          # facultatif : kelvin, rgb, ou colors (du bas vers le haut) + gradient
+  - name: Noël
+    icon: mdi:pine-tree
+    colors: [[255, 0, 0], [0, 200, 0]]
+    gradient: false
+    brightness: 80
+```

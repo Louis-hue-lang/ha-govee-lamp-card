@@ -14,7 +14,7 @@
  * La lampe ne renvoie pas l'état de ses zones : la carte montre le dernier réglage envoyé.
  * JavaScript sans ?. ni ?? ni champs de classe, pour la WebView de l'Echo Show.
  */
-const VERSION = "2.1.0";
+const VERSION = "2.2.0";
 const SEGMENTS = 8;
 const ZONES = [
   { key: "ripple", suffix: "_ondulante", label: "Ondulante", icon: "M2,11C4,9 6,9 8,11C10,13 12,13 14,11C16,9 18,9 20,11L22,13V15L20,13C18,11 16,11 14,13C12,15 10,15 8,13C6,11 4,11 2,13V11M2,5C4,3 6,3 8,5C10,7 12,7 14,5C16,3 18,3 20,5L22,7V9L20,7C18,5 16,5 14,7C12,9 10,9 8,7C6,5 4,5 2,7V5M2,17C4,15 6,15 8,17C10,19 12,19 14,17C16,15 18,15 20,17L22,19V21L20,19C18,17 16,17 14,19C12,21 10,21 8,19C6,17 4,17 2,19V17Z" },
@@ -443,6 +443,249 @@ class GoveeLampCard extends HTMLElement {
   }
 }
 
+
+// --- Lampe colonne H6076 (Floor Lamp Basic) ------------------------------------------------------
+// Même intégration locale (entrée de modèle H6076) : light.<c> pour toute la lampe, switch.<c>_degrade,
+// govee_uplighter.set_segments pour les 7 segments (1 = en bas). Onglets calqués sur l'app Govee :
+// Pleine, Sous-section, Vibrant, puis Scènes et Musique par l'intégration cloud (facultative).
+const COLUMN_SEGMENTS = 7;
+const COLUMN_KELVIN_MIN = 2200;
+const DEFAULT_VIBRANT = [[255, 128, 0], [255, 230, 0], [0, 220, 0], [0, 230, 230], [150, 0, 255]];
+// Par ambiance : kelvin ou rgb (toute la lampe), ou colors (étalées du bas vers le haut) avec gradient.
+const COLUMN_PRESETS = [
+  { name: "Blanc chaud", icon: "mdi:lightbulb-on", kelvin: 2200, brightness: 70 },
+  { name: "Lecture", icon: "mdi:book-open-variant", kelvin: 4000, brightness: 100 },
+  { name: "Coucher de soleil", icon: "mdi:weather-sunset", colors: [[255, 40, 0], [255, 120, 0], [200, 40, 120], [110, 0, 200]], gradient: true, brightness: 70 },
+  { name: "Océan", icon: "mdi:waves", colors: [[0, 40, 255], [0, 140, 255], [0, 230, 230]], gradient: true, brightness: 70 },
+  { name: "Aurore", icon: "mdi:weather-night", colors: [[0, 220, 120], [0, 160, 200], [150, 0, 255]], gradient: true, brightness: 60 },
+  { name: "Noël", icon: "mdi:pine-tree", colors: [[255, 0, 0], [0, 200, 0], [255, 0, 0], [0, 200, 0], [255, 0, 0], [0, 200, 0], [255, 0, 0]], gradient: false, brightness: 80 },
+  { name: "Cinéma", icon: "mdi:movie-open", rgb: [40, 60, 255], brightness: 10 },
+];
+
+// n couleurs réparties sur les segments (1 = en bas), interpolées entre les couleurs données
+function spread(colors, n) {
+  if (colors.length >= n) return colors.slice(0, n);
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const t = n === 1 ? 0 : (i * (colors.length - 1)) / (n - 1);
+    const a = colors[Math.floor(t)], b = colors[Math.min(colors.length - 1, Math.floor(t) + 1)], f = t - Math.floor(t);
+    out.push([0, 1, 2].map((k) => Math.round(a[k] + (b[k] - a[k]) * f)));
+  }
+  return out;
+}
+
+class GoveeColumnCard extends GoveeLampCard {
+  constructor() {
+    super();
+    this._tab = "full";
+    this._selected = [];
+    for (let i = 0; i < COLUMN_SEGMENTS; i++) this._selected.push(true);
+    this._vibrant = null;
+  }
+
+  setConfig(config) {
+    if (!config || !config.local || config.local.indexOf("light.") !== 0) {
+      throw new Error("Indiquer local: light.<lampe> (lumière de l'intégration Govee Uplighter, modèle H6076)");
+    }
+    this._config = {
+      local: config.local,
+      lprefix: config.local.slice(6),
+      cprefix: config.entity && config.entity.indexOf("light.") === 0 ? config.entity.slice(6) : null,
+      title: config.title != null ? config.title : null,
+      presets: Array.isArray(config.presets) ? config.presets : COLUMN_PRESETS,
+    };
+    this._key = null;
+    if (this._hass) this._render();
+  }
+
+  static getStubConfig() { return { local: "light.lampe_colonne", entity: "light.floor_lamp_basic" }; }
+
+  _gradientId() { return "switch." + this._config.lprefix + "_degrade"; }
+
+  _ids() {
+    const ids = [this._config.local, this._gradientId()];
+    [["select", "_scene"], ["select", "_snapshot"], ["switch", "_music_mode"], ["select", "_music_mode"],
+      ["number", "_music_sensitivity"]].forEach((p) => { const id = this._cloud(p[0], p[1]); if (id) ids.push(id); });
+    return ids;
+  }
+
+  _segments() {
+    const s = this._st(this._config.local);
+    const segs = s && Array.isArray(s.attributes.segments) ? s.attributes.segments : [];
+    const out = [];
+    for (let i = 0; i < COLUMN_SEGMENTS; i++) {
+      const g = segs[i] || {};
+      out.push({ rgb: g.rgb || [255, 200, 150], on: g.on !== false, pct: g.brightness ? Math.round(g.brightness / 2.55) : 100 });
+    }
+    return out;
+  }
+
+  _vibrantColors() {
+    if (this._vibrant) return this._vibrant;
+    let v = null;
+    try { v = JSON.parse(localStorage.getItem("govee-column-card:vibrant:" + this._config.local)); } catch (e) { v = null; }
+    this._vibrant = Array.isArray(v) && v.length ? v : DEFAULT_VIBRANT.slice();
+    return this._vibrant;
+  }
+
+  _saveVibrant(v) {
+    this._vibrant = v;
+    try { localStorage.setItem("govee-column-card:vibrant:" + this._config.local, JSON.stringify(v)); } catch (e) { /* navigation privée */ }
+    this._render();
+  }
+
+  // Une action par couleur distincte : l'intégration regroupe tout en un seul envoi à la lampe
+  _paint(colors, gradient) {
+    const groups = {};
+    colors.forEach((c, i) => { const k = c.join(","); (groups[k] = groups[k] || []).push(i + 1); });
+    let chain = Promise.resolve();
+    Object.keys(groups).forEach((k) => {
+      chain = chain.then(() => this._call("govee_uplighter", "set_segments",
+        { entity_id: this._config.local, segments: groups[k], rgb_color: k.split(",").map(Number) }));
+    });
+    if (gradient != null) {
+      chain = chain.then(() => this._call("switch", gradient ? "turn_on" : "turn_off", { entity_id: this._gradientId() }));
+    }
+    return chain;
+  }
+
+  _applyPreset(p) {
+    const data = { entity_id: this._config.local };
+    if (p.brightness) data.brightness_pct = p.brightness;
+    if (p.colors) {
+      this._call("light", "turn_on", data).then(() => this._paint(spread(p.colors, COLUMN_SEGMENTS), p.gradient !== false));
+    } else {
+      if (p.rgb) data.rgb_color = p.rgb;
+      else if (p.kelvin) data.color_temp_kelvin = p.kelvin;
+      this._call("light", "turn_on", data);
+    }
+    this._lastPreset = p.name;
+    this._render();
+  }
+
+  _setColor(rgb) {
+    if (this._tab === "segments") {
+      const segments = this._selectedSegments();
+      if (segments.length) this._call("govee_uplighter", "set_segments", { entity_id: this._config.local, segments: segments, rgb_color: rgb });
+    } else if (this._tab === "vibrant") {
+      const v = this._vibrantColors().slice();
+      if (v.length >= COLUMN_SEGMENTS) { this._toast("7 couleurs au plus (une par segment)."); return; }
+      v.push(rgb);
+      this._saveVibrant(v);
+    } else {
+      this._call("light", "turn_on", { entity_id: this._config.local, rgb_color: rgb });
+    }
+  }
+
+  _onClick(ev) {
+    const el = ev.target.closest("[data-action]");
+    if (!el) return;
+    const a = el.dataset.action, v = el.dataset.value;
+    if (a === "gradient-toggle") {
+      this._call("switch", this._on(this._gradientId()) ? "turn_off" : "turn_on", { entity_id: this._gradientId() });
+    } else if (a === "vibrant-remove") {
+      const list = this._vibrantColors().slice();
+      if (list.length <= 2) { this._toast("Gardez au moins 2 couleurs."); return; }
+      list.splice(Number(v), 1);
+      this._saveVibrant(list);
+    } else if (a === "vibrant-apply") {
+      this._call("light", "turn_on", { entity_id: this._config.local }).then(() =>
+        this._paint(spread(this._vibrantColors(), COLUMN_SEGMENTS), true));
+    } else {
+      super._onClick(ev);
+    }
+  }
+
+  _onChange(ev) {
+    const t = ev.target, a = t.dataset ? t.dataset.action : null, n = Number(t.value);
+    if (a === "kelvin") this._call("light", "turn_on", { entity_id: this._config.local, color_temp_kelvin: n });
+    else if (a === "seg-brightness") {
+      const segments = this._selectedSegments();
+      if (segments.length) this._call("govee_uplighter", "set_segments", { entity_id: this._config.local, segments: segments, brightness_pct: n });
+    } else super._onChange(ev);
+  }
+
+  _render() {
+    if (!this._hass || !this._config) return;
+    const lamp = this._st(this._config.local);
+    if (!lamp) {
+      this.shadowRoot.innerHTML = "<style>" + STYLE + '</style><ha-card><div class="empty">Entité ' +
+        esc(this._config.local) + " introuvable. L'intégration Govee Uplighter (modèle H6076) est-elle configurée ?</div></ha-card>";
+      return;
+    }
+    const on = lamp.state === "on";
+    const title = this._config.title != null ? this._config.title : (lamp.attributes.friendly_name || "Lampe");
+    const active = this.shadowRoot.activeElement;
+    const searching = !!active && active.dataset && active.dataset.action === "search";
+    let body;
+    if (this._tab === "segments") body = this._segmentsHtml();
+    else if (this._tab === "vibrant") body = this._vibrantHtml();
+    else if (this._tab === "scenes") body = this._scenesHtml();
+    else if (this._tab === "music") body = this._musicHtml();
+    else body = this._fullHtml(lamp.attributes);
+    const cloud = !!this._config.cprefix;
+    this.shadowRoot.innerHTML = "<style>" + STYLE + "</style>" +
+      '<ha-card class="' + (on ? "" : "off") + '">' +
+      '<div class="head"><div class="title">' + esc(title) + "</div>" +
+        '<div role="button" class="power' + (on ? " on" : "") + '" data-action="power" title="Allumer / éteindre">' + svgIcon(ICONS.power) + "</div></div>" +
+      this._slider("brightness", 1, 100, pctOf(lamp.attributes), " %", svgIcon(ICONS.sun), "Luminosité", "bright") +
+      (this._config.presets.length ? '<div class="presets">' + this._config.presets.map((p, i) =>
+        '<div role="button" class="preset' + (p.name === this._lastPreset ? " current" : "") + '" data-action="preset" data-value="' + i + '">' +
+        (p.icon ? '<ha-icon icon="' + esc(p.icon) + '"></ha-icon>' : "") + "<span>" + esc(p.name) + "</span></div>").join("") + "</div>" : "") +
+      (this._message ? '<div class="toast">' + esc(this._message) + "</div>" : "") +
+      '<div class="tabs">' + this._tabBtn("full", "Pleine") + this._tabBtn("segments", "Sous-section") + this._tabBtn("vibrant", "Vibrant") +
+        (cloud ? this._tabBtn("scenes", "Scènes") + this._tabBtn("music", "Musique") : "") + "</div>" +
+      '<div class="body' + (on ? "" : " dim") + '">' + body + "</div></ha-card>";
+    if (searching) {
+      const input = this.shadowRoot.querySelector('[data-action="search"]');
+      if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
+    }
+  }
+
+  _fullHtml(a) {
+    const rgb = a.mode === "rgb" ? a.rgb_color : null;
+    const k = a.color_temp_kelvin || 4000;
+    return '<div class="panel"><div class="hint">Une couleur ou un blanc pour toute la lampe.</div>' + this._palette(rgb) +
+      '<div class="label">Blanc</div>' +
+      '<label class="slider kelvin"><input type="range" min="' + COLUMN_KELVIN_MIN + '" max="' + KELVIN_MAX + '" step="100" value="' + k +
+      '" data-action="kelvin" aria-label="Température de blanc"><output id="kelvin-value">' + k + " K</output></label></div>";
+  }
+
+  _segmentsHtml() {
+    const segs = this._segments();
+    const grad = this._on(this._gradientId());
+    // Segment 7 en haut, comme sur la lampe
+    let cells = "";
+    for (let i = COLUMN_SEGMENTS - 1; i >= 0; i--) {
+      const g = segs[i];
+      cells += '<div role="button" class="cell' + (this._selected[i] ? " sel" : "") + (g.on ? "" : " dark") +
+        '" style="background:' + rgbCss(g.rgb) + '" data-action="segment" data-value="' + i + '"><span>' + (i + 1) + "</span></div>";
+    }
+    const count = this._selected.filter((s) => s).length;
+    const first = segs[Math.max(0, this._selected.indexOf(true))];
+    return '<div class="side"><div class="column">' + cells + "</div>" +
+      '<div class="side-tools">' +
+        '<div class="row"><div class="label">Dégradé</div><div role="button" class="switch' + (grad ? " on" : "") + '" data-action="gradient-toggle"><span></span></div></div>' +
+        '<div class="links"><div role="button" class="link" data-action="select-all">Tout sélectionner</div>' +
+        '<div role="button" class="link" data-action="invert">Inverser la sélection</div></div>' +
+        '<div class="hint">' + count + " segment" + (count > 1 ? "s choisis" : " choisi") + " ; 1 = en bas.</div>" +
+        this._palette(null) +
+        '<div class="label">Luminosité des segments choisis</div>' + this._slider("seg-brightness", 0, 100, first.pct, " %", "", "Luminosité des segments") +
+      "</div></div>";
+  }
+
+  _vibrantHtml() {
+    const v = this._vibrantColors();
+    const bar = "linear-gradient(90deg, " + v.map(rgbCss).join(", ") + ")";
+    return '<div class="panel"><div class="hint">Choisissez des couleurs : elles sont étalées en dégradé du bas vers le haut de la lampe.</div>' +
+      '<div class="label">Aperçu</div><div class="vbar" style="background:' + bar + '"></div>' +
+      '<div class="label">Couleurs (touchez pour retirer)</div><div class="palette">' +
+      v.map((c, i) => '<div role="button" class="swatch removable" style="background:' + rgbCss(c) + '" data-action="vibrant-remove" data-value="' + i + '"><span>×</span></div>').join("") + "</div>" +
+      this._palette(null).replace('<div class="label">Couleurs</div>', '<div class="label">Ajouter une couleur</div>') +
+      '<div role="button" class="apply" data-action="vibrant-apply">Appliquer à la lampe</div></div>';
+  }
+}
+
 const STYLE = `
   :host { display: block; }
   ha-card { padding: 16px; box-sizing: border-box; }
@@ -512,6 +755,18 @@ const STYLE = `
   .row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
   .toast { margin: 0 0 12px; padding: 12px 14px; border-radius: 10px; font-size: 14px;
     background: var(--warning-color, #ff9800); color: #000; }
+  .body.dim { opacity: .45; }
+  .column { display: flex; flex-direction: column; gap: 4px; width: 84px; flex: none; padding: 6px; border-radius: 14px;
+    background: var(--secondary-background-color, rgba(127,127,127,.12)); }
+  .cell { height: 34px; border-radius: 8px; opacity: .45; display: flex; align-items: center; justify-content: center;
+    font-size: 12px; color: rgba(0,0,0,.6); box-shadow: inset 0 0 0 1px rgba(0,0,0,.25); }
+  .cell.sel { opacity: 1; box-shadow: 0 0 0 3px var(--primary-text-color, #fff); }
+  .cell.dark { background: #333 !important; color: #aaa; }
+  .vbar { height: 34px; border-radius: 17px; margin-bottom: 10px; }
+  .removable { position: relative; display: flex; align-items: center; justify-content: center; }
+  .removable span { font-size: 20px; color: rgba(0,0,0,.55); font-weight: 700; }
+  .apply { margin-top: 8px; padding: 14px; border-radius: 24px; text-align: center; font-size: 15px; font-weight: 500;
+    background: var(--primary-color, #03a9f4); color: #fff; }
 `;
 
 // Home Assistant remplace customElements en démarrant. Une carte enregistrée avant ce
@@ -525,6 +780,7 @@ function registerCard() {
     customElements.define("govee-lamp-card", GoveeLampCard);
     console.info("%c govee-lamp-card %c " + VERSION, "background:#7c4dff;color:#fff", "");
   }
+  if (!customElements.get("govee-column-card")) customElements.define("govee-column-card", GoveeColumnCard);
 }
 registerCard();
 
@@ -533,4 +789,9 @@ window.customCards.push({
   type: "govee-lamp-card",
   name: "Lampadaire Govee",
   description: "Zones, blancs, couleurs, anneau segmenté, débit, scènes et musique d'un lampadaire Govee Uplighter.",
+});
+window.customCards.push({
+  type: "govee-column-card",
+  name: "Lampe colonne Govee",
+  description: "Pleine, Sous-section (7 segments, dégradé), Vibrant, scènes et musique d'une lampe Govee H6076.",
 });
