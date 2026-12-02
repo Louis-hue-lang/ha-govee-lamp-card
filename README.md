@@ -29,6 +29,7 @@ type: custom:govee-lamp-card
 local: light.lampadaire          # lumière principale de Govee Uplighter (local)
 entity: light.salon_wave_lamp    # facultatif : lumière de l'intégration Govee cloud (scènes, musique)
 title: Lampadaire                # facultatif
+back: /echo-show/lampes          # facultatif : bouton retour (utile en mode kiosque, sans flèche de sous-vue)
 presets:                         # facultatif : remplace les ambiances par défaut ([] pour aucune)
   - name: Lecture
     icon: mdi:book-open-variant

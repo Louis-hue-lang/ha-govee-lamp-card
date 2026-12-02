@@ -14,7 +14,7 @@
  * La lampe ne renvoie pas l'état de ses zones : la carte montre le dernier réglage envoyé.
  * JavaScript sans ?. ni ?? ni champs de classe, pour la WebView de l'Echo Show.
  */
-const VERSION = "2.5.0";
+const VERSION = "2.5.1";
 const SEGMENTS = 8;
 const ZONES = [
   { key: "ripple", suffix: "_ondulante", label: "Ondulante", icon: "M2,11C4,9 6,9 8,11C10,13 12,13 14,11C16,9 18,9 20,11L22,13V15L20,13C18,11 16,11 14,13C12,15 10,15 8,13C6,11 4,11 2,13V11M2,5C4,3 6,3 8,5C10,7 12,7 14,5C16,3 18,3 20,5L22,7V9L20,7C18,5 16,5 14,7C12,9 10,9 8,7C6,5 4,5 2,7V5M2,17C4,15 6,15 8,17C10,19 12,19 14,17C16,15 18,15 20,17L22,19V21L20,19C18,17 16,17 14,19C12,21 10,21 8,19C6,17 4,17 2,19V17Z" },
@@ -123,6 +123,7 @@ class GoveeLampCard extends HTMLElement {
       cprefix: config.entity && config.entity.indexOf("light.") === 0 ? config.entity.slice(6) : null,
       title: config.title != null ? config.title : null,
       presets: Array.isArray(config.presets) ? config.presets : DEFAULT_PRESETS,
+      back: config.back || null,
     };
     this._key = null;
     if (this._hass) this._render();
@@ -163,6 +164,11 @@ class GoveeLampCard extends HTMLElement {
   _syncName() {
     const lamp = this._st(this._config.local);
     return lamp ? lamp.attributes.friendly_name : null;
+  }
+
+  // Retour vers une autre page : en mode kiosque la flèche des sous-vues n'apparaît pas (Echo Show, 2026-12-02)
+  _backHtml() {
+    return this._config.back ? '<div role="button" class="back" data-action="back" title="Retour"><ha-icon icon="mdi:arrow-left"></ha-icon></div>' : "";
   }
 
   _syncHtml() {
@@ -274,6 +280,10 @@ class GoveeLampCard extends HTMLElement {
       this._call("light", this._on(this._config.local) ? "turn_off" : "turn_on", { entity_id: this._config.local });
     }
     else if (a === "preset") this._applyPreset(this._config.presets[Number(v)]);
+    else if (a === "back") {
+      window.history.pushState(null, "", this._config.back);
+      window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
+    }
     else if (a === "sync-toggle") {
       const s = this._st(this._syncId()), name = this._syncName();
       this._call("select", "select_option", { entity_id: this._syncId(), option: s && s.state === name ? "Désactivée" : name });
@@ -342,7 +352,7 @@ class GoveeLampCard extends HTMLElement {
 
     this.shadowRoot.innerHTML = "<style>" + STYLE + "</style>" +
       '<ha-card class="' + (on ? "" : "off") + '">' +
-      '<div class="head">' +
+      '<div class="head">' + this._backHtml() +
         '<div class="title">' + esc(title) + "</div>" + this._syncHtml() +
         '<div role="button" class="power' + (on ? " on" : "") + '" data-action="power" title="Allumer / éteindre">' + svgIcon(ICONS.power) + "</div>" +
       "</div>" +
@@ -515,6 +525,7 @@ class GoveeColumnCard extends GoveeLampCard {
       cprefix: config.entity && config.entity.indexOf("light.") === 0 ? config.entity.slice(6) : null,
       title: config.title != null ? config.title : null,
       presets: Array.isArray(config.presets) ? config.presets : COLUMN_PRESETS,
+      back: config.back || null,
     };
     this._key = null;
     if (this._hass) this._render();
@@ -648,7 +659,7 @@ class GoveeColumnCard extends GoveeLampCard {
     const cloud = !!this._config.cprefix;
     this.shadowRoot.innerHTML = "<style>" + STYLE + "</style>" +
       '<ha-card class="' + (on ? "" : "off") + '">' +
-      '<div class="head"><div class="title">' + esc(title) + "</div>" + this._syncHtml() +
+      '<div class="head">' + this._backHtml() + '<div class="title">' + esc(title) + "</div>" + this._syncHtml() +
         '<div role="button" class="power' + (on ? " on" : "") + '" data-action="power" title="Allumer / éteindre">' + svgIcon(ICONS.power) + "</div></div>" +
       this._slider("brightness", 1, 100, pctOf(lamp.attributes), " %", svgIcon(ICONS.sun), "Luminosité", "bright") +
       (this._config.presets.length ? '<div class="presets">' + this._config.presets.map((p, i) =>
@@ -717,6 +728,9 @@ const STYLE = `
   .empty { padding: 8px; color: var(--secondary-text-color); }
   .head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
   .title { flex: 1; font-size: 20px; font-weight: 500; }
+  .back { width: 44px; height: 44px; border-radius: 50%; display: flex; align-items: center; justify-content: center; margin-right: -4px;
+    background: var(--secondary-background-color, rgba(127,127,127,.15)); color: var(--primary-text-color); }
+  .back ha-icon { --mdc-icon-size: 24px; }
   .sync { display: flex; align-items: center; gap: 6px; height: 40px; padding: 0 14px; border-radius: 20px; font-size: 14px;
     background: var(--secondary-background-color, rgba(127,127,127,.15)); color: var(--secondary-text-color); }
   .sync.on { background: var(--primary-color, #03a9f4); color: #fff; }
