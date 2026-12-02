@@ -86,3 +86,18 @@ presets:                          # facultatif : kelvin, rgb, ou colors (du bas 
     gradient: false
     brightness: 80
 ```
+
+## Lampes du salon (les deux lampes sur un écran)
+
+Carte `custom:govee-salon-card`, pensée pour une tablette murale (Echo Show 8, 960 × 600) : en haut une colonne par lampe (marche, luminosité, couleurs franches, blanc ; zones Wave / Couronne / Bas pour le H60B0, la couleur s'appliquant aux zones allumées), en bas la Synchro à 3 positions et les ambiances (scripts).
+
+```yaml
+type: custom:govee-salon-card
+lampadaire: light.lampadaire              # H60B0 (Govee Uplighter local)
+colonne: light.lampe_colonne              # H6076
+sync: select.lampadaire_synchro_des_lampes
+lampadaire_advanced: /echo-show/lampe     # facultatif : bouton vers les réglages complets
+colonne_advanced: /echo-show/colonne
+scenes:                                   # facultatif : boutons d'ambiance
+  - { name: Soirée, icon: mdi:glass-wine, script: script.salon_soiree }
+```

@@ -14,7 +14,7 @@
  * La lampe ne renvoie pas l'état de ses zones : la carte montre le dernier réglage envoyé.
  * JavaScript sans ?. ni ?? ni champs de classe, pour la WebView de l'Echo Show.
  */
-const VERSION = "2.4.0";
+const VERSION = "2.5.0";
 const SEGMENTS = 8;
 const ZONES = [
   { key: "ripple", suffix: "_ondulante", label: "Ondulante", icon: "M2,11C4,9 6,9 8,11C10,13 12,13 14,11C16,9 18,9 20,11L22,13V15L20,13C18,11 16,11 14,13C12,15 10,15 8,13C6,11 4,11 2,13V11M2,5C4,3 6,3 8,5C10,7 12,7 14,5C16,3 18,3 20,5L22,7V9L20,7C18,5 16,5 14,7C12,9 10,9 8,7C6,5 4,5 2,7V5M2,17C4,15 6,15 8,17C10,19 12,19 14,17C16,15 18,15 20,17L22,19V21L20,19C18,17 16,17 14,19C12,21 10,21 8,19C6,17 4,17 2,19V17Z" },
@@ -882,6 +882,262 @@ const SYNC_STYLE = `
   .seg.on { color: #fff; font-weight: 500; }
 `;
 
+
+// --- Lampes du salon : une carte, trois zones (pensée pour l'écran de l'Echo Show, 960 × 600) ----------
+// En haut, une colonne par lampe pour la régler seule ; en bas, la Synchro à 3 positions et les ambiances
+// du salon (scripts salon_*). Les réglages fins restent dans govee-lamp-card / govee-column-card.
+const SALON_ZONES = [
+  ["_ondulante", "Wave", "mdi:waves"],
+  ["_laterale", "Couronne", "mdi:circle-outline"],
+  ["_inferieure", "Bas", "mdi:desk-lamp"],
+];
+const SALON_SCENES = [
+  { name: "Chaleureux", icon: "mdi:fireplace", script: "script.salon_chaleureux" },
+  { name: "Soirée", icon: "mdi:glass-wine", script: "script.salon_soiree" },
+  { name: "Cinéma", icon: "mdi:movie-open", script: "script.salon_cinema" },
+  { name: "Match", icon: "mdi:soccer", script: "script.salon_match" },
+  { name: "Matin", icon: "mdi:weather-sunset-up", script: "script.salon_matin" },
+  { name: "Dîner", icon: "mdi:silverware-fork-knife", script: "script.salon_diner" },
+  { name: "Romantique", icon: "mdi:heart", script: "script.salon_romantique" },
+  { name: "Fête", icon: "mdi:party-popper", script: "script.salon_fete" },
+  { name: "Veilleuse", icon: "mdi:sleep", script: "script.salon_veilleuse" },
+  { name: "Éteindre", icon: "mdi:lightbulb-group-off", script: "script.salon_eteindre" },
+];
+// Couleurs franches seulement : au plafond du lampadaire, un mélange pâle se décompose en arc-en-ciel
+const SALON_COLORS = [[255, 0, 0], [255, 110, 20], [255, 220, 0], [0, 220, 0], [0, 230, 230], [0, 60, 255], [150, 0, 255], [255, 0, 160]];
+
+class GoveeSalonCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._key = null;
+    this._message = "";
+    this._messageTimer = null;
+    this.shadowRoot.addEventListener("click", (ev) => this._onClick(ev));
+    this.shadowRoot.addEventListener("change", (ev) => this._onChange(ev));
+    this.shadowRoot.addEventListener("input", (ev) => {
+      const t = ev.target, out = t.dataset && this.shadowRoot.getElementById(t.dataset.out);
+      if (out) out.textContent = t.value + (t.dataset.action === "kelvin" ? " K" : " %");
+    });
+  }
+
+  setConfig(config) {
+    const c = config || {};
+    if (!c.lampadaire || !c.colonne) throw new Error("Indiquer lampadaire: light.<…> et colonne: light.<…> (intégration Govee Uplighter)");
+    this._config = {
+      lampadaire: c.lampadaire, colonne: c.colonne,
+      lampadaire_name: c.lampadaire_name || "Lampadaire", colonne_name: c.colonne_name || "Colonne",
+      lampadaire_advanced: c.lampadaire_advanced || null, colonne_advanced: c.colonne_advanced || null,
+      sync: c.sync || null,
+      scenes: Array.isArray(c.scenes) ? c.scenes : SALON_SCENES,
+    };
+    this._key = null;
+    if (this._hass) this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (!this._config) return;
+    const key = this._ids().map((id) => {
+      const s = hass.states[id];
+      return s ? s.state + JSON.stringify(s.attributes) : "";
+    }).join("|");
+    if (key === this._key) return;
+    this._key = key;
+    this._render();
+  }
+
+  getCardSize() { return 10; }
+  getGridOptions() { return { columns: "full", min_rows: 8 }; }
+  static getStubConfig() {
+    return { lampadaire: "light.lampadaire", colonne: "light.lampe_colonne", sync: "select.lampadaire_synchro_des_lampes" };
+  }
+
+  _zone(suffix) { return this._config.lampadaire + suffix; }
+
+  _ids() {
+    const c = this._config;
+    return [c.lampadaire, c.colonne, c.sync].concat(SALON_ZONES.map((z) => this._zone(z[0]))).filter((x) => x);
+  }
+
+  _st(id) { return id ? this._hass.states[id] : undefined; }
+  _on(id) { const s = this._st(id); return !!s && s.state === "on"; }
+
+  _call(domain, service, data) {
+    return this._hass.callService(domain, service, data).catch((err) => this._toast("Commande refusée : " + ((err && err.message) || "erreur")));
+  }
+
+  _toast(text) {
+    this._message = text;
+    if (this._messageTimer) clearTimeout(this._messageTimer);
+    this._messageTimer = setTimeout(() => { this._message = ""; this._render(); }, 5000);
+    this._render();
+  }
+
+  // Couleur du lampadaire : sur la Wave et la Couronne allumées (le bas n'a que du blanc) ; si aucune ne l'est, la Wave
+  _lampadaireTargets(colour) {
+    const lit = SALON_ZONES.filter((z) => this._on(this._zone(z[0])) && (!colour || z[0] !== "_inferieure")).map((z) => this._zone(z[0]));
+    return lit.length ? lit : [this._zone("_ondulante")];
+  }
+
+  _onClick(ev) {
+    const el = ev.target.closest("[data-action]");
+    if (!el) return;
+    const a = el.dataset.action, lamp = el.dataset.lamp, v = el.dataset.value;
+    const c = this._config;
+    if (a === "power") {
+      const id = lamp === "colonne" ? c.colonne : c.lampadaire;
+      this._call("light", this._on(id) ? "turn_off" : "turn_on", { entity_id: id });
+    } else if (a === "zone") {
+      const id = this._zone(v);
+      this._call("light", this._on(id) ? "turn_off" : "turn_on", { entity_id: id });
+    } else if (a === "color") {
+      const rgb = JSON.parse(v);
+      if (lamp === "colonne") this._call("light", "turn_on", { entity_id: c.colonne, rgb_color: rgb });
+      else this._call("light", "turn_on", { entity_id: this._lampadaireTargets(true), rgb_color: rgb });
+    } else if (a === "sync") {
+      this._call("select", "select_option", { entity_id: c.sync, option: v });
+    } else if (a === "scene") {
+      this._call("script", "turn_on", { entity_id: v });
+      this._lastScene = v;
+      this._render();
+    } else if (a === "advanced") {
+      window.history.pushState(null, "", v);
+      window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
+    }
+  }
+
+  // Curseurs : envoi au relâchement seulement
+  _onChange(ev) {
+    const t = ev.target, a = t.dataset ? t.dataset.action : null, lamp = t.dataset ? t.dataset.lamp : null, n = Number(t.value);
+    const c = this._config;
+    if (a === "brightness") {
+      this._call("light", "turn_on", { entity_id: lamp === "colonne" ? c.colonne : c.lampadaire, brightness_pct: n });
+    } else if (a === "kelvin") {
+      if (lamp === "colonne") this._call("light", "turn_on", { entity_id: c.colonne, color_temp_kelvin: n });
+      else this._call("light", "turn_on", { entity_id: this._lampadaireTargets(false), color_temp_kelvin: n });
+    }
+  }
+
+  _render() {
+    if (!this._hass || !this._config) return;
+    const c = this._config;
+    if (!this._st(c.lampadaire) || !this._st(c.colonne)) {
+      this.shadowRoot.innerHTML = "<style>" + SALON_STYLE + '</style><ha-card><div class="empty">Lampes introuvables : ' +
+        esc(c.lampadaire) + ", " + esc(c.colonne) + ".</div></ha-card>";
+      return;
+    }
+    this.shadowRoot.innerHTML = "<style>" + SALON_STYLE + "</style><ha-card>" +
+      '<div class="top">' + this._lampHtml("lampadaire") + this._lampHtml("colonne") + "</div>" +
+      (this._message ? '<div class="toast">' + esc(this._message) + "</div>" : "") +
+      '<div class="bottom">' + this._syncHtml() + this._scenesHtml() + "</div></ha-card>";
+  }
+
+  _lampHtml(lamp) {
+    const c = this._config, isCol = lamp === "colonne";
+    const id = isCol ? c.colonne : c.lampadaire, s = this._st(id), on = s.state === "on";
+    const name = isCol ? c.colonne_name : c.lampadaire_name, adv = isCol ? c.colonne_advanced : c.lampadaire_advanced;
+    // Teinte affichée : celle de la colonne, ou de la Wave du lampadaire
+    const ref = isCol ? s : this._st(this._zone("_ondulante"));
+    const ra = ref ? ref.attributes : {};
+    const tint = ra.color_mode === "rgb" && ra.rgb_color ? ra.rgb_color : kelvinRgb(ra.color_temp_kelvin || 2700);
+    const kelvin = ra.color_temp_kelvin || 2700, kmin = isCol ? 2200 : 2700;
+    const bri = pctOf(s.attributes);
+    let zones = "";
+    if (!isCol) {
+      zones = '<div class="zones">' + SALON_ZONES.map((z) => {
+        const lit = this._on(this._zone(z[0]));
+        return '<div role="button" class="zone' + (lit ? " lit" : "") + '" data-action="zone" data-value="' + z[0] + '">' +
+          '<ha-icon icon="' + z[2] + '"></ha-icon><span>' + z[1] + "</span></div>";
+      }).join("") + "</div>";
+    }
+    return '<div class="lamp' + (on ? "" : " off") + '">' +
+      '<div class="head"><span class="dot" style="background:' + (on ? rgbCss(tint) : "#444") + '"></span>' +
+        '<span class="name">' + esc(name) + "</span>" +
+        (adv ? '<div role="button" class="adv" data-action="advanced" data-value="' + esc(adv) + '" title="Réglages avancés"><ha-icon icon="mdi:tune-variant"></ha-icon></div>' : "") +
+        '<div role="button" class="power' + (on ? " on" : "") + '" data-action="power" data-lamp="' + lamp + '">' + svgIcon(ICONS.power) + "</div></div>" +
+      '<label class="slider"><span class="ico">' + svgIcon(ICONS.sun) + '</span><input type="range" min="1" max="100" value="' + bri +
+        '" data-action="brightness" data-lamp="' + lamp + '" data-out="b-' + lamp + '"><output id="b-' + lamp + '">' + bri + " %</output></label>" +
+      zones +
+      '<div class="palette">' + SALON_COLORS.map((col) => '<div role="button" class="swatch" style="background:' + rgbCss(col) +
+        '" data-action="color" data-lamp="' + lamp + '" data-value="' + JSON.stringify(col) + '"></div>').join("") + "</div>" +
+      '<label class="slider kelvin"><input type="range" min="' + kmin + '" max="6500" step="100" value="' + Math.max(kmin, kelvin) +
+        '" data-action="kelvin" data-lamp="' + lamp + '" data-out="k-' + lamp + '"><output id="k-' + lamp + '">' + Math.max(kmin, kelvin) + " K</output></label>" +
+      "</div>";
+  }
+
+  _syncHtml() {
+    const c = this._config, s = this._st(c.sync);
+    if (!s) return "";
+    const pos = s.state === "Lampadaire" ? 0 : s.state === "Lampe colonne" ? 2 : 1;
+    const seg = (option, label, icon, i) => '<div role="button" class="seg' + (pos === i ? " on" : "") + '" data-action="sync" data-value="' + esc(option) + '">' +
+      '<ha-icon icon="' + icon + '"></ha-icon><span>' + label + "</span></div>";
+    return '<div class="syncrow"><span class="label"><ha-icon icon="mdi:sync"></ha-icon>Synchro</span>' +
+      '<div class="track pos' + pos + '"><div class="knob"></div>' +
+        seg("Lampadaire", "Sur lampadaire", "mdi:floor-lamp", 0) + seg("Désactivée", "Non synchro", "mdi:sync-off", 1) +
+        seg("Lampe colonne", "Sur colonne", "mdi:lightbulb-fluorescent-tube-outline", 2) +
+      "</div></div>";
+  }
+
+  _scenesHtml() {
+    return '<div class="scenes">' + this._config.scenes.map((sc) => '<div role="button" class="scene' + (sc.script === this._lastScene ? " current" : "") +
+      '" data-action="scene" data-value="' + esc(sc.script) + '"><ha-icon icon="' + esc(sc.icon || "mdi:palette") + '"></ha-icon><span>' + esc(sc.name) + "</span></div>").join("") + "</div>";
+  }
+}
+
+const SALON_STYLE = `
+  :host { display: block; }
+  ha-card { padding: 12px; box-sizing: border-box; }
+  svg { width: 20px; height: 20px; fill: currentColor; flex: none; }
+  [role="button"] { cursor: pointer; -webkit-tap-highlight-color: transparent; user-select: none; }
+  .empty { padding: 8px; color: var(--secondary-text-color); }
+  .top { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .lamp { border-radius: 16px; padding: 10px 12px; background: var(--secondary-background-color, rgba(127,127,127,.12)); }
+  .lamp.off .slider, .lamp.off .zones, .lamp.off .palette { opacity: .45; }
+  .head { display: flex; align-items: center; gap: 10px; }
+  .dot { width: 14px; height: 14px; border-radius: 50%; flex: none; box-shadow: 0 0 0 2px rgba(255,255,255,.15); }
+  .name { flex: 1; font-size: 18px; font-weight: 500; }
+  .adv { width: 38px; height: 38px; display: flex; align-items: center; justify-content: center; color: var(--secondary-text-color); }
+  .adv ha-icon { --mdc-icon-size: 22px; }
+  .power { width: 42px; height: 42px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+    background: rgba(127,127,127,.25); color: var(--secondary-text-color); }
+  .power.on { background: var(--primary-color, #03a9f4); color: #fff; }
+  .slider { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+  .slider input { flex: 1; height: 36px; margin: 0; accent-color: var(--primary-color, #03a9f4); }
+  .slider output { min-width: 56px; text-align: right; font-size: 13px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
+  .slider .ico { color: #f5c518; display: flex; }
+  .kelvin input { -webkit-appearance: none; appearance: none; height: 12px; border-radius: 6px;
+    background: linear-gradient(90deg, #ff9a2e, #ffe2b8 45%, #ffffff 60%, #cfe0ff); }
+  .kelvin input::-webkit-slider-thumb { -webkit-appearance: none; width: 26px; height: 26px; border-radius: 50%;
+    background: #fff; border: 3px solid var(--primary-color, #03a9f4); box-shadow: 0 1px 4px rgba(0,0,0,.4); }
+  .zones { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 4px 0 6px; }
+  .zone { display: flex; align-items: center; justify-content: center; gap: 6px; height: 42px; border-radius: 21px; font-size: 14px;
+    background: rgba(127,127,127,.2); color: var(--secondary-text-color); }
+  .zone ha-icon { --mdc-icon-size: 18px; }
+  .zone.lit { background: var(--primary-color, #03a9f4); color: #fff; }
+  .palette { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; margin: 6px 0; }
+  .swatch { aspect-ratio: 1; max-height: 40px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(0,0,0,.25); justify-self: center; width: 100%; max-width: 40px; }
+  .toast { margin: 10px 0 0; padding: 10px 12px; border-radius: 10px; font-size: 13px; background: var(--warning-color, #ff9800); color: #000; }
+  .bottom { margin-top: 12px; border-radius: 16px; padding: 10px 12px; background: var(--secondary-background-color, rgba(127,127,127,.12)); }
+  .syncrow { display: flex; align-items: center; gap: 12px; }
+  .syncrow .label { display: flex; align-items: center; gap: 6px; font-size: 15px; font-weight: 500; white-space: nowrap; }
+  .syncrow .label ha-icon { --mdc-icon-size: 20px; color: var(--primary-color, #03a9f4); }
+  .track { flex: 1; position: relative; display: grid; grid-template-columns: repeat(3, 1fr); border-radius: 20px; padding: 3px; background: rgba(127,127,127,.2); }
+  .knob { position: absolute; top: 3px; bottom: 3px; width: calc((100% - 6px) / 3); border-radius: 17px; background: var(--primary-color, #03a9f4); transition: left .2s ease; }
+  .pos0 .knob { left: 3px; }
+  .pos1 .knob { left: calc(3px + (100% - 6px) / 3); background: rgba(127,127,127,.45); }
+  .pos2 .knob { left: calc(3px + 2 * (100% - 6px) / 3); }
+  .seg { position: relative; z-index: 1; display: flex; align-items: center; justify-content: center; gap: 6px; height: 42px;
+    font-size: 14px; color: var(--secondary-text-color); white-space: nowrap; }
+  .seg ha-icon { --mdc-icon-size: 18px; }
+  .seg.on { color: #fff; font-weight: 500; }
+  .scenes { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-top: 10px; }
+  .scene { display: flex; align-items: center; justify-content: center; gap: 6px; height: 54px; border-radius: 14px; font-size: 15px;
+    background: rgba(127,127,127,.2); }
+  .scene ha-icon { --mdc-icon-size: 20px; color: var(--primary-color, #03a9f4); }
+  .scene.current { box-shadow: inset 0 0 0 2px var(--primary-color, #03a9f4); }
+`;
+
 // Home Assistant remplace customElements en démarrant. Une carte enregistrée avant ce
 // remplacement reste invisible ("Erreur de configuration") : fréquent sur un appareil lent.
 function registerCard() {
@@ -895,6 +1151,7 @@ function registerCard() {
   }
   if (!customElements.get("govee-column-card")) customElements.define("govee-column-card", GoveeColumnCard);
   if (!customElements.get("govee-sync-card")) customElements.define("govee-sync-card", GoveeSyncCard);
+  if (!customElements.get("govee-salon-card")) customElements.define("govee-salon-card", GoveeSalonCard);
 }
 registerCard();
 
@@ -913,4 +1170,9 @@ window.customCards.push({
   type: "govee-sync-card",
   name: "Synchro des lampes Govee",
   description: "Interrupteur à 3 positions : synchro sur une lampe, désactivée, synchro sur l'autre.",
+});
+window.customCards.push({
+  type: "govee-salon-card",
+  name: "Lampes du salon Govee",
+  description: "Une colonne par lampe (lampadaire H60B0, colonne H6076), puis Synchro et ambiances du salon.",
 });
