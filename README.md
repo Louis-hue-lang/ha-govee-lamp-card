@@ -57,7 +57,19 @@ La lampe ne renvoie pas l'état de ses zones : la carte affiche le dernier régl
 
 ## Synchro des lampes
 
-Avec ha-govee-uplighter 1.2 ou plus, les deux cartes affichent un bouton **Synchro** dans l'en-tête : activé, la marche, la luminosité et la teinte principale réglées sur une lampe sont recopiées sur les autres.
+Avec ha-govee-uplighter 1.3 ou plus (liste « Synchro des lampes », une lampe meneuse ou aucune) :
+
+- carte `custom:govee-sync-card` : interrupteur à 3 positions, synchro sur la lampe de gauche / non synchro / synchro sur celle de droite ;
+- bouton **Synchro** dans l'en-tête des cartes de lampe : allumé, cette lampe mène et les autres la suivent.
+
+```yaml
+type: custom:govee-sync-card
+entity: select.lampadaire_synchro_des_lampes
+left: Lampadaire              # options de la liste (noms des lampes)
+right: Lampe colonne
+left_label: Sur lampadaire    # facultatif
+right_label: Sur colonne
+```
 
 ## Lampe colonne H6076 (Floor Lamp Basic)
 

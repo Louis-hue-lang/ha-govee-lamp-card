@@ -14,7 +14,7 @@
  * La lampe ne renvoie pas l'état de ses zones : la carte montre le dernier réglage envoyé.
  * JavaScript sans ?. ni ?? ni champs de classe, pour la WebView de l'Echo Show.
  */
-const VERSION = "2.3.0";
+const VERSION = "2.4.0";
 const SEGMENTS = 8;
 const ZONES = [
   { key: "ripple", suffix: "_ondulante", label: "Ondulante", icon: "M2,11C4,9 6,9 8,11C10,13 12,13 14,11C16,9 18,9 20,11L22,13V15L20,13C18,11 16,11 14,13C12,15 10,15 8,13C6,11 4,11 2,13V11M2,5C4,3 6,3 8,5C10,7 12,7 14,5C16,3 18,3 20,5L22,7V9L20,7C18,5 16,5 14,7C12,9 10,9 8,7C6,5 4,5 2,7V5M2,17C4,15 6,15 8,17C10,19 12,19 14,17C16,15 18,15 20,17L22,19V21L20,19C18,17 16,17 14,19C12,21 10,21 8,19C6,17 4,17 2,19V17Z" },
@@ -156,15 +156,21 @@ class GoveeLampCard extends HTMLElement {
 
   _cloud(domain, suffix) { return this._config.cprefix ? domain + "." + this._config.cprefix + suffix : null; }
 
-  // Synchro des lampes (intégration Govee Uplighter 1.2) : commune à toutes les lampes
-  _syncId() { return "switch." + this._config.lprefix + "_synchro_des_lampes"; }
+  // Synchro des lampes (intégration Govee Uplighter 1.3) : liste commune, une lampe meneuse ou aucune.
+  // Allumé ici = cette lampe mène, les autres suivent sa marche, sa luminosité et sa teinte.
+  _syncId() { return "select." + this._config.lprefix + "_synchro_des_lampes"; }
+
+  _syncName() {
+    const lamp = this._st(this._config.local);
+    return lamp ? lamp.attributes.friendly_name : null;
+  }
 
   _syncHtml() {
     const s = this._st(this._syncId());
     if (!s) return "";
-    const on = s.state === "on";
-    return '<div role="button" class="sync' + (on ? " on" : "") + '" data-action="sync-toggle" title="Recopier les réglages sur les autres lampes">' +
-      svgIcon(ICONS.sync) + "<span>Synchro</span></div>";
+    const on = s.state === this._syncName();
+    return '<div role="button" class="sync' + (on ? " on" : "") + '" data-action="sync-toggle" title="Les autres lampes suivent celle-ci">' +
+      svgIcon(ICONS.sync) + "<span>" + (on ? "Synchro : meneuse" : "Synchro") + "</span></div>";
   }
 
   _ids() {
@@ -268,7 +274,10 @@ class GoveeLampCard extends HTMLElement {
       this._call("light", this._on(this._config.local) ? "turn_off" : "turn_on", { entity_id: this._config.local });
     }
     else if (a === "preset") this._applyPreset(this._config.presets[Number(v)]);
-    else if (a === "sync-toggle") this._call("switch", this._on(this._syncId()) ? "turn_off" : "turn_on", { entity_id: this._syncId() });
+    else if (a === "sync-toggle") {
+      const s = this._st(this._syncId()), name = this._syncName();
+      this._call("select", "select_option", { entity_id: this._syncId(), option: s && s.state === name ? "Désactivée" : name });
+    }
     else if (a === "color") this._setColor(JSON.parse(v));
     else if (a === "segment") { const i = Number(v); this._selected[i] = !this._selected[i]; this._render(); }
     else if (a === "select-all") { this._selected = this._selected.map(() => true); this._render(); }
@@ -785,6 +794,94 @@ const STYLE = `
     background: var(--primary-color, #03a9f4); color: #fff; }
 `;
 
+
+// --- Synchro des lampes : interrupteur à 3 positions ------------------------------------------
+// Gauche : les autres lampes suivent la lampe de gauche ; centre : chacune indépendante ;
+// droite : elles suivent la lampe de droite. Pilote la liste « Synchro des lampes » de l'intégration.
+class GoveeSyncCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._key = null;
+    this.shadowRoot.addEventListener("click", (ev) => {
+      const el = ev.target.closest("[data-option]");
+      if (el && this._hass) {
+        this._hass.callService("select", "select_option", { entity_id: this._config.entity, option: el.dataset.option });
+      }
+    });
+  }
+
+  setConfig(config) {
+    if (!config || !config.entity || config.entity.indexOf("select.") !== 0) {
+      throw new Error("Indiquer entity: select.<lampe>_synchro_des_lampes");
+    }
+    this._config = {
+      entity: config.entity,
+      title: config.title != null ? config.title : "Synchro des lampes",
+      left: config.left || null, right: config.right || null,
+      left_label: config.left_label || null, right_label: config.right_label || null,
+      left_icon: config.left_icon || "mdi:floor-lamp", right_icon: config.right_icon || "mdi:lightbulb-fluorescent-tube-outline",
+    };
+    this._key = null;
+    if (this._hass) this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    const s = this._config ? hass.states[this._config.entity] : null;
+    const key = s ? s.state + "|" + (s.attributes.options || []).join(",") : "";
+    if (key === this._key) return;
+    this._key = key;
+    this._render();
+  }
+
+  getCardSize() { return 2; }
+  getGridOptions() { return { columns: "full", rows: 2, min_rows: 2 }; }
+  static getStubConfig() { return { entity: "select.lampadaire_synchro_des_lampes" }; }
+
+  _render() {
+    if (!this._hass || !this._config) return;
+    const s = this._hass.states[this._config.entity];
+    if (!s) {
+      this.shadowRoot.innerHTML = "<ha-card><div style=\"padding:16px\">Entité " + esc(this._config.entity) + " introuvable.</div></ha-card>";
+      return;
+    }
+    const lamps = (s.attributes.options || []).filter((o) => o !== "Désactivée");
+    const left = this._config.left || lamps[0], right = this._config.right || lamps[1];
+    const pos = s.state === left ? 0 : s.state === right ? 2 : 1;
+    const seg = (option, label, icon, i) => '<div role="button" class="seg' + (pos === i ? " on" : "") + '" data-option="' + esc(option) + '">' +
+      (icon ? '<ha-icon icon="' + esc(icon) + '"></ha-icon>' : "") + "<span>" + esc(label) + "</span></div>";
+    const status = pos === 1 ? "Chaque lampe est indépendante" : "« " + (pos === 0 ? right : left) + " » suit « " + (pos === 0 ? left : right) + " »";
+    this.shadowRoot.innerHTML = "<style>" + SYNC_STYLE + "</style><ha-card>" +
+      '<div class="top"><ha-icon icon="mdi:sync"></ha-icon><span class="title">' + esc(this._config.title) + '</span><span class="status">' + esc(status) + "</span></div>" +
+      '<div class="track pos' + pos + '"><div class="knob"></div>' +
+        seg(left, this._config.left_label || "Sur " + String(left).toLowerCase(), this._config.left_icon, 0) +
+        seg("Désactivée", "Non synchro", "mdi:sync-off", 1) +
+        seg(right, this._config.right_label || "Sur " + String(right).toLowerCase(), this._config.right_icon, 2) +
+      "</div></ha-card>";
+  }
+}
+
+const SYNC_STYLE = `
+  ha-card { padding: 10px 12px 12px; box-sizing: border-box; height: 100%; }
+  [role="button"] { cursor: pointer; -webkit-tap-highlight-color: transparent; user-select: none; }
+  .top { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 14px; }
+  .top ha-icon { --mdc-icon-size: 20px; color: var(--primary-color, #03a9f4); }
+  .title { font-weight: 500; }
+  .status { margin-left: auto; color: var(--secondary-text-color); font-size: 12px; text-align: right; }
+  .track { position: relative; display: grid; grid-template-columns: repeat(3, 1fr); border-radius: 22px; padding: 3px;
+    background: var(--secondary-background-color, rgba(127,127,127,.15)); }
+  .knob { position: absolute; top: 3px; bottom: 3px; width: calc((100% - 6px) / 3); border-radius: 19px;
+    background: var(--primary-color, #03a9f4); transition: left .2s ease; }
+  .pos0 .knob { left: 3px; }
+  .pos1 .knob { left: calc(3px + (100% - 6px) / 3); background: rgba(127,127,127,.45); }
+  .pos2 .knob { left: calc(3px + 2 * (100% - 6px) / 3); }
+  .seg { position: relative; z-index: 1; display: flex; align-items: center; justify-content: center; gap: 6px; height: 40px;
+    font-size: 13px; color: var(--secondary-text-color); white-space: nowrap; overflow: hidden; }
+  .seg ha-icon { --mdc-icon-size: 18px; }
+  .seg.on { color: #fff; font-weight: 500; }
+`;
+
 // Home Assistant remplace customElements en démarrant. Une carte enregistrée avant ce
 // remplacement reste invisible ("Erreur de configuration") : fréquent sur un appareil lent.
 function registerCard() {
@@ -797,6 +894,7 @@ function registerCard() {
     console.info("%c govee-lamp-card %c " + VERSION, "background:#7c4dff;color:#fff", "");
   }
   if (!customElements.get("govee-column-card")) customElements.define("govee-column-card", GoveeColumnCard);
+  if (!customElements.get("govee-sync-card")) customElements.define("govee-sync-card", GoveeSyncCard);
 }
 registerCard();
 
@@ -810,4 +908,9 @@ window.customCards.push({
   type: "govee-column-card",
   name: "Lampe colonne Govee",
   description: "Pleine, Sous-section (7 segments, dégradé), Vibrant, scènes et musique d'une lampe Govee H6076.",
+});
+window.customCards.push({
+  type: "govee-sync-card",
+  name: "Synchro des lampes Govee",
+  description: "Interrupteur à 3 positions : synchro sur une lampe, désactivée, synchro sur l'autre.",
 });
