@@ -14,7 +14,7 @@
  * La lampe ne renvoie pas l'état de ses zones : la carte montre le dernier réglage envoyé.
  * JavaScript sans ?. ni ?? ni champs de classe, pour la WebView de l'Echo Show.
  */
-const VERSION = "2.6.0";
+const VERSION = "2.6.1";
 const SEGMENTS = 8;
 const ZONES = [
   { key: "ripple", suffix: "_ondulante", label: "Ondulante", icon: "M2,11C4,9 6,9 8,11C10,13 12,13 14,11C16,9 18,9 20,11L22,13V15L20,13C18,11 16,11 14,13C12,15 10,15 8,13C6,11 4,11 2,13V11M2,5C4,3 6,3 8,5C10,7 12,7 14,5C16,3 18,3 20,5L22,7V9L20,7C18,5 16,5 14,7C12,9 10,9 8,7C6,5 4,5 2,7V5M2,17C4,15 6,15 8,17C10,19 12,19 14,17C16,15 18,15 20,17L22,19V21L20,19C18,17 16,17 14,19C12,21 10,21 8,19C6,17 4,17 2,19V17Z" },
@@ -918,6 +918,18 @@ const SALON_SCENES = [
   { name: "Éteindre", icon: "mdi:lightbulb-group-off", script: "script.salon_eteindre" },
 ];
 
+// Fond d'une pastille de teinte : couleur unie ou blanc ; réglée segment par segment (colonne), ses segments
+// du bas vers le haut, fondus si le dégradé est activé, en bandes sinon (segment éteint : sombre)
+function tintCss(a) {
+  if (a.mode === "segments" && Array.isArray(a.segments) && a.segments.length) {
+    const cols = a.segments.map((g) => (g.on === false ? "#222" : rgbCss(g.rgb || kelvinRgb(g.kelvin || 2700))));
+    if (a.gradient) return "linear-gradient(to top, " + cols.join(", ") + ")";
+    const n = cols.length;
+    return "linear-gradient(to top, " + cols.map((c, i) => c + " " + (i * 100 / n).toFixed(1) + "% " + ((i + 1) * 100 / n).toFixed(1) + "%").join(", ") + ")";
+  }
+  return rgbCss(a.color_mode === "rgb" && a.rgb_color ? a.rgb_color : kelvinRgb(a.color_temp_kelvin || 2700));
+}
+
 class GoveeSalonCard extends HTMLElement {
   constructor() {
     super();
@@ -1050,7 +1062,7 @@ class GoveeSalonCard extends HTMLElement {
     // Teinte affichée : celle de la colonne, ou de la Wave du lampadaire
     const ref = isCol ? s : this._st(this._zone("_ondulante"));
     const ra = ref ? ref.attributes : {};
-    const tint = ra.color_mode === "rgb" && ra.rgb_color ? ra.rgb_color : kelvinRgb(ra.color_temp_kelvin || 2700);
+    const segs = ra.mode === "segments";
     const kelvin = ra.color_temp_kelvin || 2700, kmin = isCol ? 2200 : 2700;
     const bri = pctOf(s.attributes);
     let zones = "";
@@ -1062,7 +1074,7 @@ class GoveeSalonCard extends HTMLElement {
       }).join("") + "</div>";
     }
     return '<div class="lamp' + (on ? "" : " off") + '">' +
-      '<div class="head"><span class="dot" style="background:' + (on ? rgbCss(tint) : "#444") + '"></span>' +
+      '<div class="head"><span class="dot' + (segs && on ? " col" : "") + '" style="background:' + (on ? tintCss(ra) : "#444") + '"></span>' +
         '<span class="name">' + esc(name) + "</span>" +
         (adv ? '<div role="button" class="adv" data-action="advanced" data-value="' + esc(adv) + '" title="Réglages avancés"><ha-icon icon="mdi:tune-variant"></ha-icon></div>' : "") +
         '<div role="button" class="power' + (on ? " on" : "") + '" data-action="power" data-lamp="' + lamp + '">' + svgIcon(ICONS.power) + "</div></div>" +
@@ -1079,10 +1091,10 @@ class GoveeSalonCard extends HTMLElement {
 
   _wheelHtml(entity, label, state) {
     const s = state || this._st(entity), a = s ? s.attributes : {};
-    const tint = s && s.state === "on" ? (a.color_mode === "rgb" && a.rgb_color ? a.rgb_color : kelvinRgb(a.color_temp_kelvin || 2700)) : null;
+    const on = !!s && s.state === "on";
     return '<div role="button" class="wheel" data-action="more-info" data-value="' + esc(entity) + '">' +
       '<span class="rainbow"></span><span>' + esc(label) + "</span>" +
-      (tint ? '<span class="now" style="background:' + rgbCss(tint) + '"></span>' : "") + "</div>";
+      (on ? '<span class="now' + (a.mode === "segments" ? " col" : "") + '" style="background:' + tintCss(a) + '"></span>' : "") + "</div>";
   }
 
   _syncHtml() {
@@ -1140,6 +1152,7 @@ const SALON_STYLE = `
   .rainbow { width: 26px; height: 26px; border-radius: 50%; flex: none;
     background: conic-gradient(red, yellow, lime, cyan, blue, magenta, red); }
   .now { width: 12px; height: 12px; border-radius: 50%; box-shadow: 0 0 0 2px rgba(255,255,255,.25); }
+  .now.col, .dot.col { width: 10px; height: 24px; border-radius: 5px; }
   .toast { margin: 10px 0 0; padding: 10px 12px; border-radius: 10px; font-size: 13px; background: var(--warning-color, #ff9800); color: #000; }
   .bottom { margin-top: 12px; border-radius: 16px; padding: 10px 12px; background: var(--secondary-background-color, rgba(127,127,127,.12)); }
   .syncrow { display: flex; align-items: center; gap: 12px; }
