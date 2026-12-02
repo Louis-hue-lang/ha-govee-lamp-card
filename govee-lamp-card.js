@@ -14,7 +14,7 @@
  * La lampe ne renvoie pas l'état de ses zones : la carte montre le dernier réglage envoyé.
  * JavaScript sans ?. ni ?? ni champs de classe, pour la WebView de l'Echo Show.
  */
-const VERSION = "2.5.1";
+const VERSION = "2.6.0";
 const SEGMENTS = 8;
 const ZONES = [
   { key: "ripple", suffix: "_ondulante", label: "Ondulante", icon: "M2,11C4,9 6,9 8,11C10,13 12,13 14,11C16,9 18,9 20,11L22,13V15L20,13C18,11 16,11 14,13C12,15 10,15 8,13C6,11 4,11 2,13V11M2,5C4,3 6,3 8,5C10,7 12,7 14,5C16,3 18,3 20,5L22,7V9L20,7C18,5 16,5 14,7C12,9 10,9 8,7C6,5 4,5 2,7V5M2,17C4,15 6,15 8,17C10,19 12,19 14,17C16,15 18,15 20,17L22,19V21L20,19C18,17 16,17 14,19C12,21 10,21 8,19C6,17 4,17 2,19V17Z" },
@@ -917,8 +917,6 @@ const SALON_SCENES = [
   { name: "Veilleuse", icon: "mdi:sleep", script: "script.salon_veilleuse" },
   { name: "Éteindre", icon: "mdi:lightbulb-group-off", script: "script.salon_eteindre" },
 ];
-// Couleurs franches seulement : au plafond du lampadaire, un mélange pâle se décompose en arc-en-ciel
-const SALON_COLORS = [[255, 0, 0], [255, 110, 20], [255, 220, 0], [0, 220, 0], [0, 230, 230], [0, 60, 255], [150, 0, 255], [255, 0, 160]];
 
 class GoveeSalonCard extends HTMLElement {
   constructor() {
@@ -988,9 +986,9 @@ class GoveeSalonCard extends HTMLElement {
     this._render();
   }
 
-  // Couleur du lampadaire : sur la Wave et la Couronne allumées (le bas n'a que du blanc) ; si aucune ne l'est, la Wave
-  _lampadaireTargets(colour) {
-    const lit = SALON_ZONES.filter((z) => this._on(this._zone(z[0])) && (!colour || z[0] !== "_inferieure")).map((z) => this._zone(z[0]));
+  // Blanc du lampadaire : sur les zones allumées ; si aucune ne l'est, la Wave
+  _lampadaireTargets() {
+    const lit = SALON_ZONES.filter((z) => this._on(this._zone(z[0]))).map((z) => this._zone(z[0]));
     return lit.length ? lit : [this._zone("_ondulante")];
   }
 
@@ -1005,16 +1003,14 @@ class GoveeSalonCard extends HTMLElement {
     } else if (a === "zone") {
       const id = this._zone(v);
       this._call("light", this._on(id) ? "turn_off" : "turn_on", { entity_id: id });
-    } else if (a === "color") {
-      const rgb = JSON.parse(v);
-      if (lamp === "colonne") this._call("light", "turn_on", { entity_id: c.colonne, rgb_color: rgb });
-      else this._call("light", "turn_on", { entity_id: this._lampadaireTargets(true), rgb_color: rgb });
     } else if (a === "sync") {
       this._call("select", "select_option", { entity_id: c.sync, option: v });
     } else if (a === "scene") {
       this._call("script", "turn_on", { entity_id: v });
       this._lastScene = v;
       this._render();
+    } else if (a === "more-info") {
+      this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: v }, bubbles: true, composed: true }));
     } else if (a === "advanced") {
       window.history.pushState(null, "", v);
       window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
@@ -1029,7 +1025,7 @@ class GoveeSalonCard extends HTMLElement {
       this._call("light", "turn_on", { entity_id: lamp === "colonne" ? c.colonne : c.lampadaire, brightness_pct: n });
     } else if (a === "kelvin") {
       if (lamp === "colonne") this._call("light", "turn_on", { entity_id: c.colonne, color_temp_kelvin: n });
-      else this._call("light", "turn_on", { entity_id: this._lampadaireTargets(false), color_temp_kelvin: n });
+      else this._call("light", "turn_on", { entity_id: this._lampadaireTargets(), color_temp_kelvin: n });
     }
   }
 
@@ -1073,11 +1069,20 @@ class GoveeSalonCard extends HTMLElement {
       '<label class="slider"><span class="ico">' + svgIcon(ICONS.sun) + '</span><input type="range" min="1" max="100" value="' + bri +
         '" data-action="brightness" data-lamp="' + lamp + '" data-out="b-' + lamp + '"><output id="b-' + lamp + '">' + bri + " %</output></label>" +
       zones +
-      '<div class="palette">' + SALON_COLORS.map((col) => '<div role="button" class="swatch" style="background:' + rgbCss(col) +
-        '" data-action="color" data-lamp="' + lamp + '" data-value="' + JSON.stringify(col) + '"></div>').join("") + "</div>" +
+      // Couleur précise : fenêtre de Home Assistant (roue chromatique, blanc, luminosité) ; une par zone colorable du lampadaire
+      '<div class="wheels">' + (isCol ? this._wheelHtml(c.colonne, "Couleur", s) :
+        this._wheelHtml(this._zone("_ondulante"), "Couleur Wave") + this._wheelHtml(this._zone("_laterale"), "Couleur Couronne")) + "</div>" +
       '<label class="slider kelvin"><input type="range" min="' + kmin + '" max="6500" step="100" value="' + Math.max(kmin, kelvin) +
         '" data-action="kelvin" data-lamp="' + lamp + '" data-out="k-' + lamp + '"><output id="k-' + lamp + '">' + Math.max(kmin, kelvin) + " K</output></label>" +
       "</div>";
+  }
+
+  _wheelHtml(entity, label, state) {
+    const s = state || this._st(entity), a = s ? s.attributes : {};
+    const tint = s && s.state === "on" ? (a.color_mode === "rgb" && a.rgb_color ? a.rgb_color : kelvinRgb(a.color_temp_kelvin || 2700)) : null;
+    return '<div role="button" class="wheel" data-action="more-info" data-value="' + esc(entity) + '">' +
+      '<span class="rainbow"></span><span>' + esc(label) + "</span>" +
+      (tint ? '<span class="now" style="background:' + rgbCss(tint) + '"></span>' : "") + "</div>";
   }
 
   _syncHtml() {
@@ -1107,7 +1112,7 @@ const SALON_STYLE = `
   .empty { padding: 8px; color: var(--secondary-text-color); }
   .top { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   .lamp { border-radius: 16px; padding: 10px 12px; background: var(--secondary-background-color, rgba(127,127,127,.12)); }
-  .lamp.off .slider, .lamp.off .zones, .lamp.off .palette { opacity: .45; }
+  .lamp.off .slider, .lamp.off .zones, .lamp.off .wheels { opacity: .45; }
   .head { display: flex; align-items: center; gap: 10px; }
   .dot { width: 14px; height: 14px; border-radius: 50%; flex: none; box-shadow: 0 0 0 2px rgba(255,255,255,.15); }
   .name { flex: 1; font-size: 18px; font-weight: 500; }
@@ -1129,8 +1134,12 @@ const SALON_STYLE = `
     background: rgba(127,127,127,.2); color: var(--secondary-text-color); }
   .zone ha-icon { --mdc-icon-size: 18px; }
   .zone.lit { background: var(--primary-color, #03a9f4); color: #fff; }
-  .palette { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; margin: 6px 0; }
-  .swatch { aspect-ratio: 1; max-height: 40px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(0,0,0,.25); justify-self: center; width: 100%; max-width: 40px; }
+  .wheels { display: flex; gap: 8px; margin: 8px 0; }
+  .wheel { flex: 1; display: flex; align-items: center; justify-content: center; gap: 10px; height: 48px; border-radius: 24px; font-size: 15px;
+    background: rgba(127,127,127,.2); }
+  .rainbow { width: 26px; height: 26px; border-radius: 50%; flex: none;
+    background: conic-gradient(red, yellow, lime, cyan, blue, magenta, red); }
+  .now { width: 12px; height: 12px; border-radius: 50%; box-shadow: 0 0 0 2px rgba(255,255,255,.25); }
   .toast { margin: 10px 0 0; padding: 10px 12px; border-radius: 10px; font-size: 13px; background: var(--warning-color, #ff9800); color: #000; }
   .bottom { margin-top: 12px; border-radius: 16px; padding: 10px 12px; background: var(--secondary-background-color, rgba(127,127,127,.12)); }
   .syncrow { display: flex; align-items: center; gap: 12px; }

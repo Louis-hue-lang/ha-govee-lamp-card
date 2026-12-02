@@ -90,7 +90,7 @@ presets:                          # facultatif : kelvin, rgb, ou colors (du bas 
 
 ## Lampes du salon (les deux lampes sur un écran)
 
-Carte `custom:govee-salon-card`, pensée pour une tablette murale (Echo Show 8, 960 × 600) : en haut une colonne par lampe (marche, luminosité, couleurs franches, blanc ; zones Wave / Couronne / Bas pour le H60B0, la couleur s'appliquant aux zones allumées), en bas la Synchro à 3 positions et les ambiances (scripts).
+Carte `custom:govee-salon-card`, pensée pour une tablette murale (Echo Show 8, 960 × 600) : en haut une colonne par lampe (marche, luminosité, blanc ; zones Wave / Couronne / Bas pour le H60B0 ; boutons « Couleur » qui ouvrent la fenêtre de Home Assistant avec la roue chromatique, une par zone colorable du lampadaire), en bas la Synchro à 3 positions et les ambiances (scripts).
 
 ```yaml
 type: custom:govee-salon-card
