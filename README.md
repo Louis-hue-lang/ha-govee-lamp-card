@@ -55,6 +55,10 @@ Deux zones allumées au plus par ambiance ; la lampe du bas n'accepte que `kelvi
 
 La lampe ne renvoie pas l'état de ses zones : la carte affiche le dernier réglage envoyé depuis Home Assistant. Après un réglage fait dans l'app Govee ou une scène, refaire le réglage voulu depuis la carte pour la recaler.
 
+## Synchro des lampes
+
+Avec ha-govee-uplighter 1.2 ou plus, les deux cartes affichent un bouton **Synchro** dans l'en-tête : activé, la marche, la luminosité et la teinte principale réglées sur une lampe sont recopiées sur les autres.
+
 ## Lampe colonne H6076 (Floor Lamp Basic)
 
 Carte `custom:govee-column-card`, calquée sur l'app Govee : **Pleine** (couleur ou blanc 2200–6500 K pour toute la lampe), **Sous-section** (les 7 segments, 1 en bas : sélection, couleur, luminosité, dégradé), **Vibrant** (jusqu'à 7 couleurs étalées en dégradé du bas vers le haut), **Scènes** et **Musique** (cloud, facultatif), et des ambiances (Blanc chaud, Lecture, Coucher de soleil, Océan, Aurore, Noël, Cinéma).

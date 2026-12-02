@@ -14,7 +14,7 @@
  * La lampe ne renvoie pas l'état de ses zones : la carte montre le dernier réglage envoyé.
  * JavaScript sans ?. ni ?? ni champs de classe, pour la WebView de l'Echo Show.
  */
-const VERSION = "2.2.0";
+const VERSION = "2.3.0";
 const SEGMENTS = 8;
 const ZONES = [
   { key: "ripple", suffix: "_ondulante", label: "Ondulante", icon: "M2,11C4,9 6,9 8,11C10,13 12,13 14,11C16,9 18,9 20,11L22,13V15L20,13C18,11 16,11 14,13C12,15 10,15 8,13C6,11 4,11 2,13V11M2,5C4,3 6,3 8,5C10,7 12,7 14,5C16,3 18,3 20,5L22,7V9L20,7C18,5 16,5 14,7C12,9 10,9 8,7C6,5 4,5 2,7V5M2,17C4,15 6,15 8,17C10,19 12,19 14,17C16,15 18,15 20,17L22,19V21L20,19C18,17 16,17 14,19C12,21 10,21 8,19C6,17 4,17 2,19V17Z" },
@@ -45,6 +45,7 @@ const MUSIC_LABELS = {
 const ICONS = {
   power: "M16.56,5.44L15.11,6.89C16.84,7.94 18,9.83 18,12A6,6 0 0,1 12,18A6,6 0 0,1 6,12C6,9.83 7.16,7.94 8.88,6.88L7.44,5.44C5.36,6.88 4,9.28 4,12A8,8 0 0,0 12,20A8,8 0 0,0 20,12C20,9.28 18.64,6.88 16.56,5.44M13,3H11V13H13",
   sun: "M12,8A4,4 0 0,0 8,12A4,4 0 0,0 12,16A4,4 0 0,0 16,12A4,4 0 0,0 12,8M12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6A6,6 0 0,1 18,12A6,6 0 0,1 12,18M20,8.69V4H15.31L12,0.69L8.69,4H4V8.69L0.69,12L4,15.31V20H8.69L12,23.31L15.31,20H20V15.31L23.31,12L20,8.69Z",
+  sync: "M12,18A6,6 0 0,1 6,12C6,11 6.25,10.03 6.7,9.2L5.24,7.74C4.46,8.97 4,10.43 4,12A8,8 0 0,0 12,20V23L16,19L12,15M12,4V1L8,5L12,9V6A6,6 0 0,1 18,12C18,13 17.75,13.97 17.3,14.8L18.76,16.26C19.54,15.03 20,13.57 20,12A8,8 0 0,0 12,4Z",
   flow: "M12,6V9L16,5L12,1V4A8,8 0 0,0 4,12C4,13.57 4.46,15.03 5.24,16.26L6.7,14.8C6.25,13.97 6,13 6,12A6,6 0 0,1 12,6M18.76,7.74L17.3,9.2C17.74,10.04 18,11 18,12A6,6 0 0,1 12,18V15L8,19L12,23V20A8,8 0 0,0 20,12C20,10.43 19.54,8.97 18.76,7.74Z",
 };
 
@@ -155,8 +156,19 @@ class GoveeLampCard extends HTMLElement {
 
   _cloud(domain, suffix) { return this._config.cprefix ? domain + "." + this._config.cprefix + suffix : null; }
 
+  // Synchro des lampes (intégration Govee Uplighter 1.2) : commune à toutes les lampes
+  _syncId() { return "switch." + this._config.lprefix + "_synchro_des_lampes"; }
+
+  _syncHtml() {
+    const s = this._st(this._syncId());
+    if (!s) return "";
+    const on = s.state === "on";
+    return '<div role="button" class="sync' + (on ? " on" : "") + '" data-action="sync-toggle" title="Recopier les réglages sur les autres lampes">' +
+      svgIcon(ICONS.sync) + "<span>Synchro</span></div>";
+  }
+
   _ids() {
-    const ids = [this._config.local, this._flowId()];
+    const ids = [this._config.local, this._flowId(), this._syncId()];
     ZONES.forEach((z) => ids.push(this._zoneId(z.key)));
     [["select", "_scene"], ["select", "_snapshot"], ["switch", "_music_mode"], ["select", "_music_mode"],
       ["number", "_music_sensitivity"]].forEach((p) => { const id = this._cloud(p[0], p[1]); if (id) ids.push(id); });
@@ -256,6 +268,7 @@ class GoveeLampCard extends HTMLElement {
       this._call("light", this._on(this._config.local) ? "turn_off" : "turn_on", { entity_id: this._config.local });
     }
     else if (a === "preset") this._applyPreset(this._config.presets[Number(v)]);
+    else if (a === "sync-toggle") this._call("switch", this._on(this._syncId()) ? "turn_off" : "turn_on", { entity_id: this._syncId() });
     else if (a === "color") this._setColor(JSON.parse(v));
     else if (a === "segment") { const i = Number(v); this._selected[i] = !this._selected[i]; this._render(); }
     else if (a === "select-all") { this._selected = this._selected.map(() => true); this._render(); }
@@ -321,7 +334,7 @@ class GoveeLampCard extends HTMLElement {
     this.shadowRoot.innerHTML = "<style>" + STYLE + "</style>" +
       '<ha-card class="' + (on ? "" : "off") + '">' +
       '<div class="head">' +
-        '<div class="title">' + esc(title) + "</div>" +
+        '<div class="title">' + esc(title) + "</div>" + this._syncHtml() +
         '<div role="button" class="power' + (on ? " on" : "") + '" data-action="power" title="Allumer / éteindre">' + svgIcon(ICONS.power) + "</div>" +
       "</div>" +
       this._slider("brightness", 1, 100, bri, " %", svgIcon(ICONS.sun), "Luminosité générale", "bright") +
@@ -503,7 +516,7 @@ class GoveeColumnCard extends GoveeLampCard {
   _gradientId() { return "switch." + this._config.lprefix + "_degrade"; }
 
   _ids() {
-    const ids = [this._config.local, this._gradientId()];
+    const ids = [this._config.local, this._gradientId(), this._syncId()];
     [["select", "_scene"], ["select", "_snapshot"], ["switch", "_music_mode"], ["select", "_music_mode"],
       ["number", "_music_sensitivity"]].forEach((p) => { const id = this._cloud(p[0], p[1]); if (id) ids.push(id); });
     return ids;
@@ -626,7 +639,7 @@ class GoveeColumnCard extends GoveeLampCard {
     const cloud = !!this._config.cprefix;
     this.shadowRoot.innerHTML = "<style>" + STYLE + "</style>" +
       '<ha-card class="' + (on ? "" : "off") + '">' +
-      '<div class="head"><div class="title">' + esc(title) + "</div>" +
+      '<div class="head"><div class="title">' + esc(title) + "</div>" + this._syncHtml() +
         '<div role="button" class="power' + (on ? " on" : "") + '" data-action="power" title="Allumer / éteindre">' + svgIcon(ICONS.power) + "</div></div>" +
       this._slider("brightness", 1, 100, pctOf(lamp.attributes), " %", svgIcon(ICONS.sun), "Luminosité", "bright") +
       (this._config.presets.length ? '<div class="presets">' + this._config.presets.map((p, i) =>
@@ -695,6 +708,9 @@ const STYLE = `
   .empty { padding: 8px; color: var(--secondary-text-color); }
   .head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
   .title { flex: 1; font-size: 20px; font-weight: 500; }
+  .sync { display: flex; align-items: center; gap: 6px; height: 40px; padding: 0 14px; border-radius: 20px; font-size: 14px;
+    background: var(--secondary-background-color, rgba(127,127,127,.15)); color: var(--secondary-text-color); }
+  .sync.on { background: var(--primary-color, #03a9f4); color: #fff; }
   .power { width: 48px; height: 48px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
     background: var(--secondary-background-color, rgba(127,127,127,.15)); color: var(--secondary-text-color); }
   .power svg { width: 26px; height: 26px; }
